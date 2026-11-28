@@ -20,6 +20,7 @@ const STOP_EVENTS = [
   "pointerdown",
   "click",
   "dblclick",
+  "contextmenu",
   "wheel",
   "keydown",
   "keyup",
@@ -64,8 +65,11 @@ function acquire<K, V>(
     value: owned.value,
     dispose: once(() => {
       if (--owned.users > 0) return;
-      destroy(owned.value);
-      if (map.get(key) === owned) map.delete(key);
+      try {
+        destroy(owned.value);
+      } finally {
+        if (map.get(key) === owned) map.delete(key);
+      }
     }),
   };
 }
@@ -114,7 +118,7 @@ export class InspectorAdapter {
     Map<string, Shared<Group>>
   >();
 
-  constructor(inspector: Inspector) {
+  private constructor(inspector: Inspector) {
     this.inspector = inspector;
   }
 
@@ -193,25 +197,14 @@ export class InspectorAdapter {
     };
 
     const handle = isBounded
-      ? this.mountEditor(
-          group,
-          guardedSlot,
-          spec,
-          (proxy) =>
-            group.add(
-              proxy,
-              "val",
-              min,
-              max,
-              step,
-            ) as unknown as Editor<number>,
+      ? this.mountEditor(group, guardedSlot, spec, (proxy) =>
+          group.add(proxy, "val", min, max, step),
         )
       : this.mountEditor(
           group,
           guardedSlot,
           spec,
-          (proxy) => group.add(proxy, "val") as unknown as Editor<number>,
-          // Omit `min` on min-only inputs to avoid ValueNumber's (Infinity - min) / 100 drag bug.
+          (proxy) => group.add(proxy, "val"),
           (editor) =>
             applyNumberLimits(editor, {
               min: isMinOnly ? undefined : min,
@@ -229,11 +222,8 @@ export class InspectorAdapter {
     slot: Slot<boolean>,
     spec: ControlSpec,
   ): ControlHandle<boolean> {
-    return this.mountEditor(
-      group,
-      slot,
-      spec,
-      (proxy) => group.add(proxy, "val") as unknown as Editor<boolean>,
+    return this.mountEditor(group, slot, spec, (proxy) =>
+      group.add(proxy, "val"),
     );
   }
 
@@ -242,11 +232,8 @@ export class InspectorAdapter {
     slot: Slot<string>,
     spec: ControlSpec,
   ): ControlHandle<string> {
-    return this.mountEditor(
-      group,
-      slot,
-      spec,
-      (proxy) => group.add(proxy, "val") as unknown as Editor<string>,
+    return this.mountEditor(group, slot, spec, (proxy) =>
+      group.add(proxy, "val"),
     );
   }
 
@@ -255,11 +242,8 @@ export class InspectorAdapter {
     slot: Slot<number>,
     spec: ControlSpec,
   ): ControlHandle<number> {
-    return this.mountEditor(
-      group,
-      slot,
-      spec,
-      (proxy) => group.addColor(proxy, "val") as unknown as Editor<number>,
+    return this.mountEditor(group, slot, spec, (proxy) =>
+      group.addColor(proxy, "val"),
     );
   }
 
@@ -270,25 +254,17 @@ export class InspectorAdapter {
       readonly options: readonly T[] | Readonly<Record<string, T>>;
     },
   ): ControlHandle<T> {
-    return this.mountEditor(
-      group,
-      slot,
-      spec,
-      (proxy) => group.add(proxy, "val", spec.options) as unknown as Editor<T>,
+    return this.mountEditor(group, slot, spec, (proxy) =>
+      group.add(proxy, "val", spec.options),
     );
   }
 
   addAction(group: Group, run: () => void, spec: ControlSpec): Dispose {
-    const editor = group.add({ val: run }, "val") as unknown as Editor<unknown>;
-
-    try {
-      editor.name(spec.name);
-      if (spec.info !== undefined) editor.info(spec.info);
-    } catch (error) {
-      removeEditor(group, editor);
-      throw error;
-    }
-
+    const editor = this.configureEditor(
+      group,
+      group.add({ val: run }, "val"),
+      spec,
+    );
     return once(() => removeEditor(group, editor));
   }
 
@@ -297,11 +273,31 @@ export class InspectorAdapter {
     return group;
   }
 
+  private configureEditor<T>(
+    group: Group,
+    raw: unknown,
+    spec: ControlSpec,
+    setup?: (editor: Editor<T>) => void,
+  ): Editor<T> {
+    const editor = raw as Editor<T>;
+
+    try {
+      editor.name(spec.name);
+      if (spec.info !== undefined) editor.info(spec.info);
+      setup?.(editor);
+    } catch (error) {
+      removeEditor(group, editor);
+      throw error;
+    }
+
+    return editor;
+  }
+
   private mountEditor<T>(
     group: Group,
     slot: Slot<T>,
     spec: ControlSpec,
-    create: (proxy: { val: T }) => Editor<T>,
+    create: (proxy: { val: T }) => unknown,
     setup?: (editor: Editor<T>) => void,
   ): ControlHandle<T> {
     let syncing = false;
@@ -316,18 +312,10 @@ export class InspectorAdapter {
       },
     };
 
-    const editor = create(proxy);
-
-    try {
-      editor.name(spec.name);
-      if (spec.info !== undefined) editor.info(spec.info);
-      setup?.(editor);
-    } catch (error) {
-      removeEditor(group, editor);
-      throw error;
-    }
+    const editor = this.configureEditor(group, create(proxy), spec, setup);
 
     const push = (value: T) => {
+      if (Object.is(editor.getValue(), value)) return;
       syncing = true;
       try {
         editor.setValue(value);

@@ -118,49 +118,47 @@ type Config<V> = {
 
 type DefinedKey<P> = Exclude<P, undefined>;
 
-type HasExplicitKey<P> = [DefinedKey<P>] extends [never]
-  ? false
-  : [PropertyKey] extends [DefinedKey<P>]
-    ? false
-    : true;
+type IsOmittedKey<T, P> = [DefinedKey<P>] extends [never]
+  ? true
+  : [EditableKeys<Unwrap<T>>] extends [DefinedKey<P>]
+    ? true
+    : false;
 
-type ResolveValue<T, P> =
-  HasExplicitKey<P> extends true
-    ? [DefinedKey<P>] extends [keyof Unwrap<T>]
+type ResolveValue<T, P> = T extends ControlledValue
+  ? T
+  : IsOmittedKey<T, P> extends true
+    ? [SelfValue<Unwrap<T>>] extends [never]
+      ? [DefinedKey<P>] extends [keyof Unwrap<T>]
+        ? ValueOf<Unwrap<T>[DefinedKey<P>]>
+        : Editable
+      : SelfValue<Unwrap<T>>
+    : [DefinedKey<P>] extends [keyof Unwrap<T>]
       ? ValueOf<Unwrap<T>[DefinedKey<P>]>
-      : Editable
-    : T extends ControlledValue
-      ? T
-      : SelfValue<Unwrap<T>>;
+      : Editable;
 
-type ControlConstraints<T, P> = T extends ControlledValue
+type ControlConstraints<T> = T extends ControlledValue
   ? { readonly target?: never; readonly property?: never }
   : [SelfValue<Unwrap<T>>] extends [never]
-    ? HasExplicitKey<P> extends true
-      ? {
-          readonly property?: EditableKeys<Unwrap<T>>;
-          readonly value?: never;
-        }
-      : {
-          readonly property: EditableKeys<Unwrap<T>>;
-          readonly value?: never;
-        }
-    : {
-        readonly property?: EditableKeys<Unwrap<T>>;
-        readonly value?: never;
-      };
+    ? { readonly property: PropertyKey; readonly value?: never }
+    : { readonly value?: never };
 
 type SchemaEntry<T, P> =
   | ({
       readonly target?: T;
       readonly value?: T & ControlledValue;
     } & NoInfer<Config<ResolveValue<T, P>>> &
-      NoInfer<ControlConstraints<T, P>>)
+      NoInfer<ControlConstraints<T>>)
   | (unknown extends NoInfer<T> ? FolderNode | (() => void) : never);
+
+export type PropertyMap<T extends Record<string, unknown>> = {
+  readonly [K in keyof T]?: T[K] extends ControlledValue
+    ? never
+    : EditableKeys<Unwrap<T[K]>>;
+};
 
 export type SchemaOf<
   T extends Record<string, unknown>,
-  P extends { readonly [K in keyof T]?: PropertyKey },
+  P extends PropertyMap<T>,
 > = {
   readonly [K in keyof T]: SchemaEntry<T[K], K extends keyof P ? P[K] : never>;
 } & {

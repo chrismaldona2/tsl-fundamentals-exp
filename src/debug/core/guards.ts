@@ -32,10 +32,6 @@ export function isString(v: unknown): v is string {
   return typeof v === "string";
 }
 
-export function isFunction(v: unknown): v is () => void {
-  return typeof v === "function";
-}
-
 export function isChoice(v: unknown): v is string | number | boolean {
   return isString(v) || isNumber(v) || isBoolean(v);
 }

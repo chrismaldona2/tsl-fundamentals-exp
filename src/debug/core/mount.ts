@@ -7,6 +7,7 @@ import type {
   MountedControls,
   Schema,
   SchemaNode,
+  Slot,
 } from "../types";
 import {
   AXES,
@@ -16,7 +17,6 @@ import {
   isControlledNode,
   isControlNode,
   isFolderNode,
-  isFunction,
   isHexColorString,
   isNumber,
   isRgb,
@@ -32,7 +32,6 @@ import {
   createNotifier,
   hexNumberSlot,
   hexStringSlot,
-  hexStringToNumber,
   resolveTarget,
   rgbSlot,
   typedSlot,
@@ -91,34 +90,35 @@ function mountControl(
     );
   }
 
-  let lastKnown: unknown = value;
-  const notifier = createNotifier(
-    resolve,
-    controlled
-      ? (emitted) => {
-          lastKnown = emitted;
-        }
-      : undefined,
-  );
+  const notifier = createNotifier(resolve);
   own.push(notifier.cancel);
 
   const onWrite = (next: unknown) => notifier.notify(next);
 
-  const bindHandle = <T>(
-    handle: ControlHandle<T>,
-    toEditor: (raw: unknown) => T | undefined,
+  const register = <T>(
+    slot: Slot<T>,
+    create: (slot: Slot<T>) => ControlHandle<T>,
   ) => {
-    own.push(handle.dispose);
+    let last = slot.get();
+    const tracked: Slot<T> = controlled
+      ? {
+          get: () => slot.get(),
+          set: (next) => {
+            last = next;
+            slot.set(next);
+          },
+        }
+      : slot;
 
+    const handle = create(tracked);
+    own.push(handle.dispose);
     if (!controlled) return;
 
     syncers.push(() => {
-      const next = access.get();
-      if (Object.is(next, lastKnown)) return;
-      const converted = toEditor(next);
-      if (converted === undefined) return;
-      lastKnown = next;
-      handle.push(converted);
+      const next = slot.get();
+      if (Object.is(next, last)) return;
+      last = next;
+      handle.push(next);
     });
   };
 
@@ -132,58 +132,33 @@ function mountControl(
   }
 
   if (choices !== undefined && isChoice(value)) {
-    bindHandle(
-      adapter.addSelect(
-        group,
-        typedSlot(access, isChoice, value, label, onWrite),
-        { ...spec, options: choices },
-      ),
-      (v) => (isChoice(v) ? v : undefined),
+    const slot = typedSlot(access, isChoice, value, label, onWrite);
+    register(slot, (s) =>
+      adapter.addSelect(group, s, { ...spec, options: choices }),
     );
   } else if (color === true && isNumber(value)) {
-    bindHandle(
-      adapter.addColor(group, hexNumberSlot(access, onWrite), spec),
-      (v) => (isNumber(v) ? v : undefined),
-    );
+    const slot = hexNumberSlot(access, onWrite);
+    register(slot, (s) => adapter.addColor(group, s, spec));
   } else if (color !== false && isHexColorString(value)) {
-    bindHandle(
-      adapter.addColor(group, hexStringSlot(access, onWrite), spec),
-      (v) => (isHexColorString(v) ? hexStringToNumber(v) : undefined),
-    );
+    const slot = hexStringSlot(access, onWrite);
+    register(slot, (s) => adapter.addColor(group, s, spec));
   } else if (isColor(value)) {
-    own.push(adapter.addColor(group, colorSlot(access, onWrite), spec).dispose);
+    const slot = colorSlot(access, onWrite);
+    register(slot, (s) => adapter.addColor(group, s, spec));
   } else if (isRgb(value)) {
-    own.push(adapter.addColor(group, rgbSlot(access, onWrite), spec).dispose);
+    const slot = rgbSlot(access, onWrite);
+    register(slot, (s) => adapter.addColor(group, s, spec));
   } else if (isNumber(value)) {
-    bindHandle(
-      adapter.addNumber(group, typedSlot(access, isNumber, 0, label, onWrite), {
-        ...spec,
-        min,
-        max,
-        step,
-      }),
-      (v) => (isNumber(v) ? v : undefined),
+    const slot = typedSlot(access, isNumber, 0, label, onWrite);
+    register(slot, (s) =>
+      adapter.addNumber(group, s, { ...spec, min, max, step }),
     );
   } else if (isBoolean(value)) {
-    bindHandle(
-      adapter.addBoolean(
-        group,
-        typedSlot(access, isBoolean, false, label, onWrite),
-        spec,
-      ),
-      (v) => (isBoolean(v) ? v : undefined),
-    );
+    const slot = typedSlot(access, isBoolean, false, label, onWrite);
+    register(slot, (s) => adapter.addBoolean(group, s, spec));
   } else if (isString(value)) {
-    bindHandle(
-      adapter.addText(
-        group,
-        typedSlot(access, isString, "", label, onWrite),
-        spec,
-      ),
-      (v) => (isString(v) ? v : undefined),
-    );
-  } else if (isFunction(value)) {
-    own.push(adapter.addAction(group, () => access.invoke(), spec));
+    const slot = typedSlot(access, isString, "", label, onWrite);
+    register(slot, (s) => adapter.addText(group, s, spec));
   } else if (isVector(value)) {
     const folder = adapter.acquireFolder(group, label, {
       collapsed: node.collapsed,
@@ -192,14 +167,15 @@ function mountControl(
 
     for (const axis of AXES) {
       if (!isNumber(value[axis])) continue;
-      own.push(
-        adapter.addNumber(folder.group, axisSlot(access, axis, onWrite), {
+      const slot = axisSlot(access, axis, onWrite);
+      register(slot, (s) =>
+        adapter.addNumber(folder.group, s, {
           name: node.labels?.[axis] ?? axis,
           info,
           min,
           max,
           step,
-        }).dispose,
+        }),
       );
     }
   } else {
@@ -255,6 +231,25 @@ function mountSchema(
   }
 }
 
+function disposeAll(disposers: Dispose[], rethrow = true): void {
+  let firstError: unknown;
+  let hasError = false;
+
+  for (let i = disposers.length - 1; i >= 0; i--) {
+    try {
+      disposers[i]();
+    } catch (error) {
+      if (!hasError) {
+        firstError = error;
+        hasError = true;
+      }
+    }
+  }
+
+  disposers.length = 0;
+  if (rethrow && hasError) throw firstError;
+}
+
 export function mountControls(
   adapter: InspectorAdapter,
   group: Group,
@@ -262,21 +257,25 @@ export function mountControls(
 ): MountedControls {
   const own: Dispose[] = [];
   const syncers: Syncer[] = [];
+  let disposed = false;
 
   try {
     mountSchema(adapter, group, getRoot(), [], getRoot, own, syncers);
   } catch (error) {
-    for (const dispose of own.reverse()) dispose();
+    disposeAll(own, false);
     throw error;
   }
 
   return {
     sync() {
+      if (disposed) return;
       for (const run of syncers) run();
     },
     dispose() {
+      if (disposed) return;
+      disposed = true;
       syncers.length = 0;
-      for (const dispose of own.reverse()) dispose();
+      disposeAll(own);
     },
   };
 }

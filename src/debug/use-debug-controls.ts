@@ -1,12 +1,17 @@
 import { useThree } from "@react-three/fiber";
-import { useEffect, useLayoutEffect, useRef } from "react";
-import { InspectorAdapter } from "./adapter/inspector";
-import { mountControls } from "./core/mount";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useSyncExternalStore,
+} from "react";
+import { getDebugControlsEnabled, subscribeDebugControls } from "./config";
 import type {
   DebugControlsOptions,
   FolderNode,
   FolderOptions,
   MountedControls,
+  PropertyMap,
   Schema,
   SchemaOf,
 } from "./types";
@@ -15,7 +20,7 @@ const NO_DEPS: readonly unknown[] = [];
 
 export function folder<
   T extends Record<string, unknown>,
-  const P extends { readonly [K in keyof T]?: PropertyKey },
+  const P extends PropertyMap<T>,
 >(children: SchemaOf<T, P>, options?: FolderOptions): FolderNode {
   return {
     isFolder: true,
@@ -26,10 +31,15 @@ export function folder<
 
 export function useDebugControls<
   T extends Record<string, unknown>,
-  const P extends { readonly [K in keyof T]?: PropertyKey },
+  const P extends PropertyMap<T>,
 >(name: string, schema: SchemaOf<T, P>, options?: DebugControlsOptions): void {
   const renderer = useThree((s) => s.renderer);
-  const enabled = options?.enabled ?? true;
+  const globalEnabled = useSyncExternalStore(
+    subscribeDebugControls,
+    getDebugControlsEnabled,
+    getDebugControlsEnabled,
+  );
+  const enabled = globalEnabled && (options?.enabled ?? true);
   const collapsed = options?.collapsed;
   const deps = options?.deps ?? NO_DEPS;
 
@@ -43,23 +53,30 @@ export function useDebugControls<
   useEffect(() => {
     if (!enabled || !renderer) return;
 
-    const adapter = InspectorAdapter.forRenderer(renderer);
-    const root = adapter.acquireRoot(name, { collapsed });
+    let cancelled = false;
+    let group: MountedControls | null = null;
 
-    let controls: MountedControls;
-    try {
-      controls = mountControls(adapter, root.group, () => latest.current);
-    } catch (error) {
-      root.dispose();
-      throw error;
-    }
-
-    mounted.current = controls;
+    import("./runtime")
+      .then(({ mountDebugGroup }) => {
+        if (cancelled) return;
+        group = mountDebugGroup(renderer, name, () => latest.current, {
+          collapsed,
+        });
+        mounted.current = group;
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          console.error(
+            "[DebugControls] Failed to mount debug controls:",
+            error,
+          );
+        }
+      });
 
     return () => {
-      mounted.current = null;
-      controls.dispose();
-      root.dispose();
+      cancelled = true;
+      if (mounted.current === group) mounted.current = null;
+      group?.dispose();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [renderer, name, enabled, ...deps]);

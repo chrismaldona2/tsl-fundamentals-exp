@@ -4,7 +4,6 @@ import {
   type Rec,
   isColor,
   isControlledNode,
-  isFunction,
   isHexColorString,
   isNumber,
   isRecord,
@@ -17,7 +16,6 @@ export type Resolve = () => ControlNode | null;
 export interface Access {
   get(): unknown;
   set(value: unknown): void;
-  invoke(): void;
 }
 
 export interface Notifier {
@@ -65,22 +63,10 @@ export function accessOf(resolve: Resolve): Access {
       if (isRecord(prop) && "value" in prop) prop.value = value;
       else at.target[at.key] = value;
     },
-    invoke() {
-      const node = resolve();
-      if (node === null || isControlledNode(node)) return;
-
-      const at = locate(node);
-      if (at === null || at.key === null) return;
-      const fn = at.target[at.key];
-      if (isFunction(fn)) fn.call(at.target);
-    },
   };
 }
 
-export function createNotifier(
-  resolve: Resolve,
-  onEmit?: (value: unknown) => void,
-): Notifier {
+export function createNotifier(resolve: Resolve): Notifier {
   let timer: ReturnType<typeof setTimeout> | null = null;
   let cancelled = false;
 
@@ -93,7 +79,6 @@ export function createNotifier(
 
   const emit = (value: unknown) => {
     if (cancelled) return;
-    onEmit?.(value);
     resolve()?.onChange?.(value);
   };
 
